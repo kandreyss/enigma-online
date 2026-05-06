@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Enigma Terminal</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background-color: #050505;
+    color: #ffffff; /* Белый текст по умолчанию */
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 14px;
+    line-height: 1.5;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    padding: 16px;
+    overflow: hidden;
+  }
+
+  /* Заголовок и статус соединения */
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    border-bottom: 1px dashed #ffffff;
+    padding-bottom: 8px;
+    margin-bottom: 12px;
+    flex-shrink: 0;
+  }
+  
+  .title { font-weight: bold; letter-spacing: 2px; }
+
+  .status-wrapper { display: flex; align-items: center; gap: 8px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #333; }
+  .dot.ready { background: #4af626; box-shadow: 0 0 5px #4af626; }
+  .dot.processing { background: #ffeb3b; }
+  .dot.offline { background: #f44336; }
+
+  #status-text { font-weight: bold; }
+
+  /* Текстовый блок состояния машины */
+  .state-block {
+    color: #ffffff;
+    margin-bottom: 16px;
+    flex-shrink: 0;
+    white-space: pre-wrap;
+  }
+
+  /* Основной терминал */
+  .terminal-output {
+    flex-grow: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    margin-bottom: 8px;
+    padding-right: 8px;
+  }
+
+  .terminal-output::-webkit-scrollbar { width: 6px; }
+  .terminal-output::-webkit-scrollbar-thumb { background: #555; }
+
+  .line-cmd { color: #aaaaaa; }      /* Цвет введенной команды */
+  .line-result { color: #4af626; }   /* Успех - зеленый */
+  .line-error { color: #ff5555; }    /* Ошибка - красный */
+  .line-info { color: #ffffff; }     /* Информация - белая */
+
+  /* Строка ввода */
+  .input-line {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    margin-top: 8px;
+  }
+
+  .prompt {
+    color: #ffffff;
+    margin-right: 8px;
+    user-select: none;
+    font-weight: bold;
+  }
+
+  input[type="text"] {
+    flex: 1;
+    background: transparent;
+    border: none;
+    color: #ffffff;
+    font-family: inherit;
+    font-size: inherit;
+    outline: none;
+    caret-color: #ffffff;
+  }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <div class="title">ENIGMA OS v2.0</div>
+  <div class="status-wrapper">
+    <div class="dot offline" id="dot"></div>
+    <span id="status-text">OFFLINE</span>
+  </div>
+</div>
+
+<div class="state-block">================== MACHINE STATE ==================
+REFLECTOR : <span id="st-ref">UKW-B</span>
+ROTORS    : <span id="st-rot">Wait...</span>
+PLUG      : <span id="st-plg">none</span>
+===================================================</div>
+
+<div class="terminal-output" id="terminal">
+  <div class="line-info">System initialized.</div>
+  <div class="line-info">Type 'help' for available commands.</div>
+</div>
+
+<div class="input-line">
+  <span class="prompt">root@enigma:~$</span>
+  <input type="text" id="cmd-input" autofocus autocomplete="off" spellcheck="false"
+         onkeydown="if(event.key==='Enter') sendInput()">
+</div>
+
+<!-- Firebase SDK -->
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+
+<script>
+/* ============================================================
+   НАСТРОЙКИ FIREBASE
+   ============================================================ */
+const FIREBASE_CONFIG = {
+  apiKey: "AIzaSyCDeTRrf4tVNVU6FLEoCfhOhl7Lg1CDeg0",
+  authDomain: "enigma-online.firebaseapp.com",
+  databaseURL: "https://enigma-online-default-rtdb.europe-west1.firebasedatabase.app",
+  projectId: "enigma-online",
+  storageBucket: "enigma-online.firebasestorage.app",
+  messagingSenderId: "347251087254",
+  appId: "1:347251087254:web:dac2d14332ba84a66dafb7",
+  measurementId: "G-QNJXQVB8WJ"
+};
+
+firebase.initializeApp(FIREBASE_CONFIG);
+const db = firebase.database();
+
+const ref = {
+  command:    db.ref('/enigma/command'),
+  command_id: db.ref('/enigma/command_id'),
+  result:     db.ref('/enigma/result'),
+  result_id:  db.ref('/enigma/result_id'),
+  status:     db.ref('/enigma/status'),
+  state:      db.ref('/enigma/state'),
+};
+const enigmaRef = db.ref('/enigma');
+
+let cmd_counter = 0;
+let last_result_id = -1;
+let countersReady = false;
+
+/* ============================================================
+   ИНИЦИАЛИЗАЦИЯ И СИНХРОНИЗАЦИЯ
+   ============================================================ */
+Promise.all([
+  ref.command_id.once('value').then(snap => { cmd_counter = Number(snap.val()) || 0; }),
+  ref.result_id.once('value').then(snap => { last_result_id = Number(snap.val()) || -1; })
+]).then(() => {
+  countersReady = true;
+  ref.state.once('value').then(snap => {
+    if (snap.val() === null) send('state');
+  });
+
+  /* ПОДПИСЫВАЕМСЯ НА ОТВЕТЫ ТОЛЬКО ПОСЛЕ СИНХРОНИЗАЦИИ */
+  ref.result_id.on('value', snap => {
+    const rid = snap.val();
+    if (rid === null || rid <= last_result_id) return;
+    last_result_id = rid;
+
+    ref.result.once('value', rsnap => {
+      const res = rsnap.val() || '';
+      // Если сообщение об ошибке, делаем его красным (line-error)
+      // Иначе (результат шифрования, "ok: ...") делаем зеленым (line-result)
+      const isErr = res.toLowerCase().startsWith('error');
+      termLine(isErr ? 'error' : 'result', res);
+    });
+  });
+
+}).catch(err => {
+  termLine('error', 'Sync init failed: ' + err.message);
+});
+
+/* ============================================================
+   ТЕРМИНАЛ (ОТРИСОВКА)
+   ============================================================ */
+function termLine(type, text) {
+  const term = document.getElementById('terminal');
+  const div = document.createElement('div');
+  div.className = 'line-' + type;
+  div.textContent = text;
+  term.appendChild(div);
+  term.scrollTop = term.scrollHeight;
+}
+
+/* ============================================================
+   ОТПРАВКА И ВВОД
+   ============================================================ */
+function send(cmd) {
+  if (!countersReady) {
+    termLine('error', 'Wait: syncing with Firebase...');
+    return;
+  }
+  cmd_counter++;
+  const next_id = cmd_counter;
+  termLine('cmd', '> ' + cmd);
+
+  enigmaRef.update({ command: cmd, command_id: next_id }).catch(err => {
+    termLine('error', 'Send failed: ' + err.message);
+  });
+}
+
+function sendInput() {
+  const input = document.getElementById('cmd-input');
+  const cmd = input.value.trim();
+  if (!cmd) return;
+
+  const spaceIdx = cmd.indexOf(' ');
+  const firstWord = spaceIdx > -1 ? cmd.substring(0, spaceIdx) : cmd;
+  const lowerCmd = firstWord.toLowerCase();
+
+  // Локальные команды
+  if (lowerCmd === 'clear') {
+    document.getElementById('terminal').innerHTML = '';
+  } 
+  else if (lowerCmd === 'help') {
+    termLine('cmd', '> help');
+    termLine('info', 'AVAILABLE COMMANDS:');
+    termLine('info', '  encode TEXT   - encrypt/decrypt message');
+    termLine('info', '  rotor S N R P - slot(0-2) type(I-V) ring(1-26) pos(A-Z)');
+    termLine('info', '  ref NAME      - set reflector (UKW-A, UKW-B, UKW-C)');
+    termLine('info', '  pos ABC       - set start positions');
+    termLine('info', '  rings N N N   - set ring settings');
+    termLine('info', '  plug AB CD    - set plugboard pairs');
+    termLine('info', '  state         - fetch state from remote');
+    termLine('info', '  reset         - factory reset');
+    termLine('info', '  clear         - clear terminal');
+  } 
+  else {
+    send(cmd);
+  }
+  
+  input.value = '';
+}
+
+/* ============================================================
+   РЕНДЕР СОСТОЯНИЯ И ОСТАЛЬНЫЕ ПОДПИСКИ
+   ============================================================ */
+function renderState(raw) {
+  const st = (typeof raw === 'string') ? JSON.parse(raw) : raw;
+  if (!st || !Array.isArray(st.rotors) || st.rotors.length !== 3) return false;
+
+  document.getElementById('st-ref').textContent = st.reflector || 'UKW-B';
+  
+  const fmt = r => `[${r.slot}] ${r.name.padEnd(3, ' ')} (pos=${r.pos || '?'}, ring=${String(r.ring).padStart(2, '0')})`;
+  document.getElementById('st-rot').textContent = 
+    `${fmt(st.rotors[0])} | ${fmt(st.rotors[1])} | ${fmt(st.rotors[2])}`;
+  
+  document.getElementById('st-plg').textContent = st.plugboard || 'none';
+  return true;
+}
+
+/* Статус онлайна */
+ref.status.on('value', snap => {
+  const s = snap.val() || 'offline';
+  const dot = document.getElementById('dot');
+  dot.className = 'dot ' + s;
+  document.getElementById('status-text').textContent = s.toUpperCase();
+});
+
+/* Обновление состояния машины */
+ref.state.on('value', snap => {
+  const raw = snap.val();
+  if (!raw) return;
+
+  try {
+    renderState(raw);
+  } catch(e) {
+    console.error('State parse failed:', e);
+  }
+});
+</script>
+</body>
+</html>

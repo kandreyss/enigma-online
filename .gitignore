@@ -1,0 +1,76 @@
+# =========================
+# PlatformIO
+# =========================
+.pio/
+.pioenvs/
+.piolibdeps/
+.platformio/
+
+# =========================
+# Build artifacts
+# =========================
+*.o
+*.obj
+*.elf
+*.bin
+*.hex
+
+# =========================
+# Logs & temp
+# =========================
+*.log
+*.tmp
+*.temp
+*.swp
+*~
+
+# =========================
+# Python cache (PlatformIO)
+# =========================
+__pycache__/
+*.pyc
+
+# =========================
+# IDE
+# =========================
+
+# VSCode
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+!.vscode/launch.json
+!.vscode/tasks.json
+
+# JetBrains (у тебя есть .idea)
+.idea/
+
+# =========================
+# OS files
+# =========================
+.DS_Store
+Thumbs.db
+
+# =========================
+# Firebase
+# =========================
+
+# Локальные кеши Firebase (можно игнорить)
+.firebase/
+.firebaserc
+firebase.json
+
+# Если используешь env-переменные
+.env
+
+# =========================
+# Deployment / build web
+# =========================
+
+# Если public генерируется билдом — раскомментируй:
+# public/
+
+# =========================
+# Backup
+# =========================
+*.bak
+
